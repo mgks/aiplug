@@ -161,6 +161,9 @@ function validateRegistry(parsed: unknown): asserts parsed is RegistryFile {
 import rawRegistryData from '../data/registry.json' with { type: 'json' };
 
 const BUILTIN_IMPORTS: Record<string, () => Promise<any>> = {
+  'bedrock-aws': () => import('./providers/_bedrock-aws/converse.js'),
+  'bedrock-converse': () => import('./providers/_bedrock-aws/converse.js'),
+  bedrock: () => import('./providers/bedrock/index.js'),
   minimax: () => import('./providers/minimax/index.js'),
   'minimax-cn': () => import('./providers/minimax/index.js'),
   'minimax-intl': () => import('./providers/minimax/index.js'),
