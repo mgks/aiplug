@@ -198,10 +198,15 @@ export interface BedrockAWSConfig {
 
 function resolveCredentials(config: BedrockAWSConfig): BedrockCredentials {
     const opts = config.providerOptions ?? {};
-    const accessKeyId =
-        opts.accessKeyId ?? process.env['AWS_ACCESS_KEY_ID'] ?? process.env['AWS_ACCESS_KEY'];
-    const secretAccessKey =
-        opts.secretAccessKey ?? process.env['AWS_SECRET_ACCESS_KEY'] ?? process.env['AWS_SECRET_KEY'];
+    if (opts.accessKeyId && opts.secretAccessKey) {
+        return {
+            accessKeyId: opts.accessKeyId,
+            secretAccessKey: opts.secretAccessKey,
+            ...(opts.sessionToken ? { sessionToken: opts.sessionToken } : {}),
+        };
+    }
+    const accessKeyId = process.env['AWS_ACCESS_KEY_ID'] ?? process.env['AWS_ACCESS_KEY'];
+    const secretAccessKey = process.env['AWS_SECRET_ACCESS_KEY'] ?? process.env['AWS_SECRET_KEY'];
     if (!accessKeyId || !secretAccessKey) {
         throw makeError({
             code: 'AUTH_MISSING',
