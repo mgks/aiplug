@@ -422,17 +422,28 @@ export function build(opts: BuildOptions = {}): { generated: number; skipped: nu
   };
   const EXTRANATIVE_META: Record<string, MetaEntry> = {
     'bedrock-aws': {
-      displayName: 'AWS Bedrock (native SigV4 Converse)',
+      displayName: 'Amazon Bedrock',
       category: 'Cloud',
-      popularModels: [],
+      popularModels: [
+        'amazon.nova-lite-v1:0',
+        'amazon.nova-pro-v1:0',
+        'amazon.nova-micro-v1:0',
+        'anthropic.claude-3-5-sonnet-20240620-v1:0',
+        'anthropic.claude-3-haiku-20240307-v1:0'
+      ],
       envVar: 'AWS_ACCESS_KEY_ID',
       notes: 'Native AWS Bedrock Converse + ConverseStream API with SigV4 signing. Credentials read from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_REGION env vars or providerOptions.',
       openaiCompatible: false,
     },
     'bedrock-converse': {
-      displayName: 'AWS Bedrock (native SigV4 Converse)',
+      displayName: 'Amazon Bedrock (Converse)',
       category: 'Cloud',
-      popularModels: [],
+      popularModels: [
+        'amazon.nova-lite-v1:0',
+        'amazon.nova-pro-v1:0',
+        'amazon.nova-micro-v1:0',
+        'anthropic.claude-3-5-sonnet-20240620-v1:0'
+      ],
       envVar: 'AWS_ACCESS_KEY_ID',
       notes: 'Native AWS Bedrock Converse + ConverseStream API with SigV4 signing.',
       openaiCompatible: false,
