@@ -20,8 +20,6 @@ import { AIPlugError, makeError, snapshotError } from './errors.js';
 import type { AIPlugErrorSnapshot } from './types.js';
 import type { StreamChunk } from './types.js';
 
-const TEXT_DECODER = new TextDecoder('utf-8');
-
 /* ---------------------------------------------------------------------------
  * Public entry points
  * ------------------------------------------------------------------------- */
@@ -141,6 +139,7 @@ async function* parseEventStream(
     }
   };
   const { detach } = attachAbort(signal, abortHandler);
+  const decoder = new TextDecoder('utf-8');
 
   let buffer = '';
   let eventBuf: SSEEvent = { data: '' };
@@ -163,7 +162,7 @@ async function* parseEventStream(
       const { done, value } = await reader.read();
       if (done) break;
       if (aborted) break;
-      buffer += TEXT_DECODER.decode(value, { stream: true });
+      buffer += decoder.decode(value, { stream: true });
       let sepIdx = buffer.indexOf('\n');
       while (sepIdx !== -1) {
         const rawLine = buffer.slice(0, sepIdx);
@@ -181,6 +180,7 @@ async function* parseEventStream(
         sepIdx = buffer.indexOf('\n');
       }
     }
+    buffer += decoder.decode();
     if (buffer.length > 0) {
       const line = buffer.endsWith('\r') ? buffer.slice(0, -1) : buffer;
       processSSELine(line, eventBuf);
@@ -299,6 +299,7 @@ async function* parseNDJSON(
     }
   };
   const { detach } = attachAbort(signal, abortHandler);
+  const decoder = new TextDecoder('utf-8');
 
   let buffer = '';
   try {
@@ -320,7 +321,7 @@ async function* parseNDJSON(
       const { done, value } = await reader.read();
       if (done) break;
       if (aborted) break;
-      buffer += TEXT_DECODER.decode(value, { stream: true });
+      buffer += decoder.decode(value, { stream: true });
       let nlIdx = buffer.indexOf('\n');
       while (nlIdx !== -1) {
         const rawLine = buffer.slice(0, nlIdx);
@@ -336,6 +337,7 @@ async function* parseNDJSON(
         nlIdx = buffer.indexOf('\n');
       }
     }
+    buffer += decoder.decode();
     if (buffer.trim().length > 0) {
       const chunk = parseJSONLine(buffer.trim(), status);
       if (chunk) yield chunk;

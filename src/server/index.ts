@@ -36,6 +36,10 @@ export interface ServeOptions {
   host: string;
   /** Print the actual bound port to stdout (used with --port=0 for ephemeral). */
   printPort?: boolean;
+  /** Maximum request body size in bytes (default: 10 MiB JSON, 25 MiB multipart). */
+  maxBodyBytes?: number;
+  /** Allow cross-origin browser requests from non-loopback Origins (default: false). */
+  allowExternalOrigins?: boolean;
 }
 
 interface ServerContext {
@@ -73,10 +77,46 @@ async function loadActive(): Promise<ServerContext> {
  * Request body reading
  * ------------------------------------------------------------------------- */
 
-async function readBody(req: IncomingMessage): Promise<string> {
+const DEFAULT_MAX_JSON_BYTES = 10 * 1024 * 1024;
+const DEFAULT_MAX_MULTIPART_BYTES = 25 * 1024 * 1024;
+
+class BodyTooLargeError extends Error {
+  public readonly status = 413;
+  public readonly code = 'payload_too_large';
+  constructor(limit: number) {
+    super(`Request body exceeds maximum allowed size (${limit} bytes)`);
+  }
+}
+
+async function readBodyBuffer(req: IncomingMessage, maxBytes = DEFAULT_MAX_JSON_BYTES): Promise<Buffer> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks).toString('utf-8');
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.byteLength;
+    if (total > maxBytes) {
+      req.destroy();
+      throw new BodyTooLargeError(maxBytes);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total);
+}
+
+async function readBody(req: IncomingMessage, maxBytes = DEFAULT_MAX_JSON_BYTES): Promise<string> {
+  const buf = await readBodyBuffer(req, maxBytes);
+  return buf.toString('utf-8');
+}
+
+export function isLoopbackOriginAllowed(origin: string | undefined, allowExternal = false): boolean {
+  if (!origin || allowExternal) return true;
+  try {
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
 }
 
 function sendJSON(res: ServerResponse, status: number, body: unknown): void {
@@ -101,7 +141,11 @@ async function handleChatCompletions(ctx: ServerContext, req: IncomingMessage, r
   try {
     const raw = await readBody(req);
     body = raw.length > 0 ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  } catch {
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      sendError(res, 413, err.code, err.message);
+      return;
+    }
     sendError(res, 400, 'invalid_request_error', 'invalid JSON body');
     return;
   }
@@ -249,7 +293,11 @@ async function handleEmbeddings(ctx: ServerContext, req: IncomingMessage, res: S
   try {
     const raw = await readBody(req);
     body = raw.length > 0 ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  } catch {
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      sendError(res, 413, err.code, err.message);
+      return;
+    }
     sendError(res, 400, 'invalid_request_error', 'invalid JSON body');
     return;
   }
@@ -279,7 +327,11 @@ async function handleImages(ctx: ServerContext, req: IncomingMessage, res: Serve
   try {
     const raw = await readBody(req);
     body = raw.length > 0 ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  } catch {
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      sendError(res, 413, err.code, err.message);
+      return;
+    }
     sendError(res, 400, 'invalid_request_error', 'invalid JSON body');
     return;
   }
@@ -315,7 +367,11 @@ async function handleAudioSpeech(ctx: ServerContext, req: IncomingMessage, res: 
   try {
     const raw = await readBody(req);
     body = raw.length > 0 ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  } catch {
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      sendError(res, 413, err.code, err.message);
+      return;
+    }
     sendError(res, 400, 'invalid_request_error', 'invalid JSON body');
     return;
   }
@@ -345,36 +401,65 @@ async function handleAudioSpeech(ctx: ServerContext, req: IncomingMessage, res: 
   }
 }
 
-async function handleAudioTranscriptions(ctx: ServerContext, req: IncomingMessage, res: ServerResponse): Promise<void> {
-  // Minimal multipart parser for `file` and `model` fields. The OpenAI multipart
-  // format is well-known; we parse just enough to forward to the transport.
+async function handleAudioTranscriptions(ctx: ServerContext, req: IncomingMessage, res: ServerResponse, maxBytes = DEFAULT_MAX_MULTIPART_BYTES): Promise<void> {
+  // Lossless binary multipart parser for `file` and `model` fields (never decodes audio bytes as UTF-8).
   const ctype = req.headers['content-type'] ?? '';
-  const match = /boundary=(.+)$/.exec(ctype);
-  if (!match || !match[1]) {
+  const match = /boundary=(?:"([^"]+)"|([^;]+))/.exec(ctype);
+  const boundaryToken = (match?.[1] ?? match?.[2] ?? '').trim();
+  if (!boundaryToken) {
     sendError(res, 400, 'invalid_request_error', 'multipart/form-data required');
     return;
   }
-  const boundary = `--${match[1].trim()}`;
-  const raw = await readBody(req);
-  const parts = raw.split(boundary);
+
+  let rawBuf: Buffer;
+  try {
+    rawBuf = await readBodyBuffer(req, maxBytes);
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      sendError(res, 413, err.code, err.message);
+      return;
+    }
+    sendError(res, 400, 'invalid_request_error', 'failed to read multipart body');
+    return;
+  }
+
+  const boundaryBuf = Buffer.from(`--${boundaryToken}`, 'utf-8');
+  const headerSep = Buffer.from('\r\n\r\n', 'utf-8');
   let model = '';
   let audio: Uint8Array | null = null;
   let filename = 'audio.mp3';
-  for (const part of parts) {
-    if (!part || part === '--' || part === '\r\n') continue;
-    const headerEnd = part.indexOf('\r\n\r\n');
-    if (headerEnd === -1) continue;
-    const headerText = part.slice(0, headerEnd);
-    const content = part.slice(headerEnd + 4).replace(/\r\n$/, '');
-    const nameMatch = /name="([^"]+)"/.exec(headerText);
-    if (!nameMatch) continue;
-    const fieldName = nameMatch[1];
-    if (fieldName === 'model') model = content;
-    else if (fieldName === 'file') {
-      audio = new Uint8Array(Buffer.from(content, 'binary'));
-      const filenameMatch = /filename="([^"]+)"/.exec(headerText);
-      if (filenameMatch) filename = filenameMatch[1]!;
+
+  let pos = rawBuf.indexOf(boundaryBuf);
+  while (pos !== -1) {
+    const partStart = pos + boundaryBuf.length;
+    if (rawBuf[partStart] === 45 && rawBuf[partStart + 1] === 45) break; // `--boundary--`
+    const nextPos = rawBuf.indexOf(boundaryBuf, partStart);
+    if (nextPos === -1) break;
+
+    const headerEnd = rawBuf.indexOf(headerSep, partStart);
+    if (headerEnd !== -1 && headerEnd < nextPos) {
+      const headerText = rawBuf.subarray(partStart, headerEnd).toString('utf-8');
+      let contentEnd = nextPos;
+      if (rawBuf[contentEnd - 2] === 13 && rawBuf[contentEnd - 1] === 10) {
+        contentEnd -= 2;
+      }
+      const contentSlice = rawBuf.subarray(headerEnd + 4, contentEnd);
+      const nameMatch = /name="([^"]+)"/.exec(headerText);
+      if (nameMatch) {
+        const fieldName = nameMatch[1];
+        if (fieldName === 'model') {
+          model = contentSlice.toString('utf-8').trim();
+        } else if (fieldName === 'file') {
+          audio = new Uint8Array(contentSlice.buffer, contentSlice.byteOffset, contentSlice.byteLength);
+          const filenameMatch = /filename="([^"]+)"/.exec(headerText);
+          if (filenameMatch && filenameMatch[1]) {
+            // Strip directory components from uploaded filename
+            filename = filenameMatch[1].replace(/^.*[/\\]/, '') || 'audio.mp3';
+          }
+        }
+      }
     }
+    pos = nextPos;
   }
   if (!model || !audio) {
     sendError(res, 400, 'invalid_request_error', 'transcriptions requires model + file');
@@ -418,6 +503,12 @@ export async function startServer(opts: ServeOptions): Promise<import('node:http
 
   const server = createServer(async (req, res) => {
     try {
+      const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+      if (!isLoopbackOriginAllowed(originHeader, opts.allowExternalOrigins === true)) {
+        sendError(res, 403, 'origin_not_allowed', 'Cross-origin requests from external websites are blocked');
+        return;
+      }
+
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
       const pathname = url.pathname;
 
@@ -518,7 +609,7 @@ export async function startServer(opts: ServeOptions): Promise<import('node:http
         return;
       }
       if (pathname === '/v1/audio/transcriptions') {
-        await handleAudioTranscriptions(ctx, req, res);
+        await handleAudioTranscriptions(ctx, req, res, opts.maxBodyBytes ?? DEFAULT_MAX_MULTIPART_BYTES);
         return;
       }
       sendError(res, 404, 'not_found', `No route for ${pathname}`);
@@ -544,7 +635,7 @@ export async function startServer(opts: ServeOptions): Promise<import('node:http
     process.stdout.write(`PORT=${boundPort}\n`);
   }
 
-  // Graceful shutdown.
+  // Graceful shutdown with listener cleanup on server.close().
   const shutdown = (): void => {
     process.stdout.write('\nShutting down...\n');
     server.close(() => process.exit(0));
@@ -552,6 +643,10 @@ export async function startServer(opts: ServeOptions): Promise<import('node:http
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  server.once('close', () => {
+    process.off('SIGINT', shutdown);
+    process.off('SIGTERM', shutdown);
+  });
 
   return server;
 }

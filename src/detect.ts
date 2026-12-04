@@ -246,6 +246,7 @@ async function probeHttp(url: string, timeoutMs = 1000) {
     try {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        timer.unref?.();
         const res = await fetch(url, { signal: ctrl.signal });
         clearTimeout(timer);
         return res;
@@ -255,15 +256,33 @@ async function probeHttp(url: string, timeoutMs = 1000) {
 }
 
 async function detectLocalToolsViaPort() {
-    const out: DetectedLocalTool[] = [];
-    for (const rt of LOCAL_RUNTIMES) {
-        const baseURL = `http://127.0.0.1:${rt.port}`;
-        const modelsURL = `${baseURL}${rt.modelsPath}`;
-        const res = await probeHttp(modelsURL);
-        if (!res || !res.ok) continue;
-        let availableModels: string[] | undefined;
-        try {
-            const data = await res.json();
+    // Deduplicate HTTP probes by URL so shared ports (11434, 8080, 1337) are probed once in parallel
+    const probeCache = new Map<string, Promise<{ ok: boolean; data: unknown } | null>>();
+    const probeJsonOnce = (url: string) => {
+        let p = probeCache.get(url);
+        if (!p) {
+            p = (async () => {
+                const res = await probeHttp(url);
+                if (!res || !res.ok) return null;
+                try {
+                    return { ok: true, data: await res.json() };
+                } catch {
+                    return { ok: true, data: null };
+                }
+            })();
+            probeCache.set(url, p);
+        }
+        return p;
+    };
+
+    const candidates = await Promise.all(
+        LOCAL_RUNTIMES.map(async (rt): Promise<DetectedLocalTool | null> => {
+            const baseURL = `http://127.0.0.1:${rt.port}`;
+            const modelsRes = await probeJsonOnce(`${baseURL}${rt.modelsPath}`);
+            if (!modelsRes) return null;
+
+            let availableModels: string[] | undefined;
+            const data = modelsRes.data;
             if (Array.isArray((data as { data?: unknown[] })?.data)) {
                 availableModels = (data as { data: Array<{ id?: string }> }).data
                     .map((m) => m.id)
@@ -273,34 +292,27 @@ async function detectLocalToolsViaPort() {
                     .map((m) => m.name ?? m.id)
                     .filter((v): v is string => typeof v === 'string');
             }
-        } catch {
-            // Some servers return non-JSON on /api/tags but still respond
-            // OK. Treat the response itself as evidence the runtime is up.
-        }
-        const tool: DetectedLocalTool = {
-            slug: rt.slug,
-            displayName: rt.displayName,
-            baseURL,
-            source: 'port-probe',
-            ...(availableModels && availableModels.length > 0 ? { availableModels } : {}),
-        };
-        // Version is a best-effort follow-up; don't block on failure.
-        if (rt.versionPath) {
-            const vRes = await probeHttp(`${baseURL}${rt.versionPath}`);
-            if (vRes?.ok) {
-                try {
-                    const vData = await vRes.json();
-                    if (typeof (vData as { version?: string })?.version === 'string') {
-                        tool.version = (vData as { version: string }).version;
-                    }
-                } catch {
-                    /* ignore */
+
+            const tool: DetectedLocalTool = {
+                slug: rt.slug,
+                displayName: rt.displayName,
+                baseURL,
+                source: 'port-probe',
+                ...(availableModels && availableModels.length > 0 ? { availableModels } : {}),
+            };
+
+            if (rt.versionPath) {
+                const vRes = await probeJsonOnce(`${baseURL}${rt.versionPath}`);
+                const version = (vRes?.data as { version?: string } | null)?.version;
+                if (typeof version === 'string') {
+                    tool.version = version;
                 }
             }
-        }
-        out.push(tool);
-    }
-    return out;
+            return tool;
+        }),
+    );
+
+    return candidates.filter((t): t is DetectedLocalTool => t !== null);
 }
 
 async function detectLocalToolsViaBinary(): Promise<DetectedLocalTool[]> {
@@ -309,22 +321,23 @@ async function detectLocalToolsViaBinary(): Promise<DetectedLocalTool[]> {
         { slug: 'vllm',      binary: 'vllm' },
         { slug: 'llama-cpp', binary: 'llama-server' },
     ];
-    const out: DetectedLocalTool[] = [];
-    for (const t of targets) {
-        try {
-            // `which` exits 0 if found, non-zero if not.
-            await execFileP('which', [t.binary]);
-            out.push({
-                slug: t.slug,
-                displayName: `${t.binary} binary`,
-                baseURL: 'binary',
-                source: 'binary',
-            });
-        } catch {
-            // not found
-        }
-    }
-    return out;
+    const whichCmd = process.platform === 'win32' ? 'where' : 'which';
+    const found = await Promise.all(
+        targets.map(async (t): Promise<DetectedLocalTool | null> => {
+            try {
+                await execFileP(whichCmd, [t.binary]);
+                return {
+                    slug: t.slug,
+                    displayName: `${t.binary} binary`,
+                    baseURL: 'binary',
+                    source: 'binary',
+                };
+            } catch {
+                return null;
+            }
+        }),
+    );
+    return found.filter((t): t is DetectedLocalTool => t !== null);
 }
 
 export async function detectLocalTools() {

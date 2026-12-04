@@ -70,8 +70,15 @@ const REDACT_PATTERNS: readonly RegExp[] = [
   // Bearer / Basic header credentials
   /Bearer\s+[A-Za-z0-9._\-+/=]+/g,
   /Basic\s+[A-Za-z0-9._\-+/=]+/g,
-  // sk-/gho-/ghp-/xox- style tokens
+  // sk-/gho-/ghp-/xox-/AIza/gsk_/hf_/pplx-/r8_/fw_/AKIA style tokens across AI & cloud providers
   /\b(sk-[A-Za-z0-9_\-]{16,})\b/g,
+  /\b(AIza[A-Za-z0-9_\-]{30,})\b/g,
+  /\b(gsk_[A-Za-z0-9_\-]{16,})\b/g,
+  /\b(hf_[A-Za-z0-9]{16,})\b/g,
+  /\b(pplx-[A-Za-z0-9_\-]{16,})\b/g,
+  /\b(r8_[A-Za-z0-9]{16,})\b/g,
+  /\b(fw_[A-Za-z0-9_\-]{16,})\b/g,
+  /\b(AKIA[0-9A-Z]{16})\b/g,
   /\b(gho_[A-Za-z0-9]{16,})\b/g,
   /\b(ghp_[A-Za-z0-9]{16,})\b/g,
   /\b(xox[abprs]-[A-Za-z0-9\-]{8,})\b/g,

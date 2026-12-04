@@ -80,6 +80,7 @@ export function withTimeout(signal: AbortSignal | undefined, ms: number | undefi
   if (ms === undefined || ms <= 0) return signal;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('Timeout')), ms);
+  timer.unref?.();
   if (signal) {
     if (signal.aborted) controller.abort(signal.reason);
     else signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
