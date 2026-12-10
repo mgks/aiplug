@@ -119,6 +119,18 @@ export function isLoopbackOriginAllowed(origin: string | undefined, allowExterna
   }
 }
 
+export function isLoopbackHostAllowed(hostHeader: string | undefined, allowExternal = false): boolean {
+  if (allowExternal) return true;
+  if (!hostHeader) return false;
+  try {
+    const parsed = new URL(`http://${hostHeader}`);
+    const host = parsed.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 function sendJSON(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
   res.writeHead(status, {
@@ -503,6 +515,12 @@ export async function startServer(opts: ServeOptions): Promise<import('node:http
 
   const server = createServer(async (req, res) => {
     try {
+      const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+      if (!isLoopbackHostAllowed(hostHeader, opts.allowExternalOrigins === true)) {
+        sendError(res, 403, 'host_not_allowed', 'Non-loopback Host header blocked (DNS rebinding protection)');
+        return;
+      }
+
       const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
       if (!isLoopbackOriginAllowed(originHeader, opts.allowExternalOrigins === true)) {
         sendError(res, 403, 'origin_not_allowed', 'Cross-origin requests from external websites are blocked');

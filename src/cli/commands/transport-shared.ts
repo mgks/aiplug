@@ -2,7 +2,7 @@
  * Shared read/write of the global config file used by all transport-* commands.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { globalConfigDir } from '../../config.js';
 
 export interface TransportEntry {
@@ -30,7 +30,12 @@ export function readGlobal(): GlobalConfig {
 
 export function writeGlobal(cfg: GlobalConfig): void {
   const dir = globalConfigDir();
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = `${dir}/config.json`;
-  writeFileSync(file, JSON.stringify(cfg, null, 2), 'utf-8');
+  writeFileSync(file, JSON.stringify(cfg, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  try {
+    chmodSync(file, 0o600);
+  } catch {
+    // Best-effort on filesystems/OSes without POSIX chmod semantics (e.g. Windows)
+  }
 }
