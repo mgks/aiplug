@@ -8630,5 +8630,21 @@
     "env_variable": "THEROUTER_API_KEY",
     "openai_compatible": true,
     "notes": "Hosted multi-provider model API; OpenAI-compatible chat completions."
+  },
+  {
+    "id": 491,
+    "name": "Kunavo",
+    "slug": "kunavo",
+    "aliases": [],
+    "category": "Gateway",
+    "website": "https://kunavo.com/docs/quickstart",
+    "api_base_url": "https://api.kunavo.com/v1",
+    "popular_models": [
+      "claude-haiku-4-5",
+      "gpt-6-sol"
+    ],
+    "env_variable": "KUNAVO_API_KEY",
+    "openai_compatible": true,
+    "notes": "OpenAI-compatible chat for Claude and GPT. Use the model ID without a provider prefix."
   }
 ]
