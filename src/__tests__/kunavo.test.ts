@@ -37,3 +37,28 @@ test('Kunavo uses the registered base URL and preserves the unprefixed model ID'
   assert.equal(send.mock.callCount(), 1);
   assert.equal(reply.message.content, 'ok');
 });
+
+test('Kunavo lists only supported routes with per-model capabilities', async (t) => {
+  const { signal } = new AbortController();
+  t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+    assert.equal(String(input), 'https://api.kunavo.com/v1/models');
+    assert.equal(init.method, 'GET');
+    assert.equal(init.signal, signal);
+    return Response.json({ data: [
+      { id: 'text', kunavo: { endpoint: 'chat', capabilities: ['streaming', 'function'] } },
+      { id: 'video', kunavo: { endpoint: 'video' } },
+      { id: 'generate', kunavo: { endpoint: 'image' } },
+      { id: 'edit', kunavo: { endpoint: 'image_edit' } },
+      { id: 'unclassified' },
+      { id: 'basic', kunavo: { endpoint: 'chat' } },
+      { id: 'multimodal', kunavo: { endpoint: 'chat', capabilities: ['vision'] } },
+    ] });
+  });
+  const { transport } = await loadTransport('kunavo', { transport: 'kunavo', apiKey: 'mock-key' });
+  assert.deepEqual(await transport.models(signal), [
+    { id: 'text', transport: 'kunavo', capabilities: ['chat', 'streaming', 'tools', 'function-calling'] },
+    { id: 'generate', transport: 'kunavo', capabilities: ['images'] },
+    { id: 'basic', transport: 'kunavo', capabilities: ['chat'] },
+    { id: 'multimodal', transport: 'kunavo', capabilities: ['chat', 'vision'] },
+  ]);
+});
