@@ -322,6 +322,9 @@ export class OpenAITransport extends Transport {
     let reasoningAcc = '';
     let lastCacheRead = 0;
     let lastCacheWrite = 0;
+    // A choice can finish before the final, empty-choices usage frame.
+    // AIPlug.stream stops consuming events as soon as we emit finish.
+    let finishReason: string | undefined;
 
     try {
       while (true) {
@@ -357,7 +360,7 @@ export class OpenAITransport extends Transport {
                 }
               }
               toolAccumulators.clear();
-              yield { type: 'finish', reason: 'stop' };
+              yield { type: 'finish', reason: finishReason ?? 'stop' };
               return;
             }
             let parsed: OpenAIStreamChunk;
@@ -366,7 +369,7 @@ export class OpenAITransport extends Transport {
             } catch {
               continue;
             }
-            const choice = parsed.choices[0];
+            const choice = finishReason ? undefined : parsed.choices[0];
             if (choice) {
               const delta = choice.delta;
               if (delta.content) yield { type: 'text-delta', delta: delta.content };
@@ -405,9 +408,7 @@ export class OpenAITransport extends Transport {
                   }
                 }
                 toolAccumulators.clear();
-                const reason = choice.finish_reason === 'tool_calls' ? 'tool_calls' : choice.finish_reason;
-                yield { type: 'finish', reason };
-                return;
+                finishReason = choice.finish_reason;
               }
             }
             if (parsed.usage) {
@@ -425,10 +426,18 @@ export class OpenAITransport extends Transport {
                 }
                 yield { type: 'usage', usage: u };
               }
+              if (finishReason) {
+                yield { type: 'finish', reason: finishReason };
+                return;
+              }
             }
           }
           sepIdx = buffer.indexOf('\n');
         }
+      }
+      if (finishReason) {
+        yield { type: 'finish', reason: finishReason };
+        return;
       }
       // Stream ended without [DONE] or finish_reason (network drop, abrupt
       // close). Flush any accumulated tool calls so the consumer still sees
