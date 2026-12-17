@@ -1,6 +1,6 @@
 {
   "version": 4,
-  "totalProviders": 934,
+  "totalProviders": 935,
   "providers": {
     "302": {
       "displayName": "302.AI (alias: 302)",
@@ -10875,6 +10875,17 @@
       ],
       "envVar": "THEROUTER_API_KEY",
       "notes": "Hosted multi-provider model API; OpenAI-compatible chat completions.",
+      "openaiCompatible": true
+    },
+    "kunavo": {
+      "displayName": "Kunavo",
+      "category": "Gateway",
+      "popularModels": [
+        "claude-haiku-4-5",
+        "gpt-6-sol"
+      ],
+      "envVar": "KUNAVO_API_KEY",
+      "notes": "OpenAI-compatible chat for Claude and GPT. Use the model ID without a provider prefix.",
       "openaiCompatible": true
     },
     "bedrock-aws": {

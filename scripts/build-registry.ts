@@ -272,6 +272,7 @@ const CAPABILITIES_BY_SLUG: Record<string, string[]> = {
   xai: ['chat', 'streaming', 'tools', 'reasoning'],
   mistral: ['chat', 'streaming', 'tools', 'reasoning'],
   cohere: ['chat', 'streaming', 'tools', 'embeddings'],
+  kunavo: ['chat', 'streaming', 'tools', 'function-calling', 'vision', 'images'],
   google: ['chat', 'streaming', 'tools', 'vision'],
   // Local inference servers (llama.cpp / vLLM / LM Studio) — chat + tools.
   'lm-studio': ['chat', 'streaming', 'tools'],
