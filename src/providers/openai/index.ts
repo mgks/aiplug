@@ -100,6 +100,7 @@ interface OpenAIStreamUsage {
 }
 
 interface OpenAIStreamChunk {
+  error?: unknown;
   id?: string;
   model: string;
   choices: OpenAIStreamChoice[];
@@ -335,7 +336,20 @@ export class OpenAITransport extends Transport {
             message: 'Stream aborted by caller',
           });
         }
-        const { done, value } = await reader.read();
+        let read: ReadableStreamReadResult<Uint8Array>;
+        try {
+          read = await reader.read();
+        } catch (error) {
+          // Node fetch may lose the socket while waiting for optional usage.
+          // Preserve a complete choice, never an interrupted frame or caller abort.
+          const cause = error instanceof TypeError ? error.cause : undefined;
+          if (
+            finishReason && !signal?.aborted && !buffer.trim() &&
+            cause instanceof Error && 'code' in cause && cause.code === 'UND_ERR_SOCKET'
+          ) break;
+          throw error;
+        }
+        const { done, value } = read;
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         let sepIdx = buffer.indexOf('\n');
@@ -368,6 +382,13 @@ export class OpenAITransport extends Transport {
               parsed = JSON.parse(payload) as OpenAIStreamChunk;
             } catch {
               continue;
+            }
+            if (parsed.error) {
+              throw makeError({
+                code: 'STREAM_ERROR',
+                transport: this.capabilities().name,
+                message: 'OpenAI stream returned an error frame',
+              });
             }
             const choice = finishReason ? undefined : parsed.choices[0];
             if (choice) {
