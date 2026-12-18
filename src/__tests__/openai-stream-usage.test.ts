@@ -57,6 +57,8 @@ test('OpenAI tolerates socket loss only after a complete choice', async (t) => {
   await assert.rejects(replay(t, lost), /terminated/);
   const partial = new TextEncoder().encode('data: {"usage":');
   await assert.rejects(replay(t, end, partial, lost), /terminated/);
+  const pending = new TextEncoder().encode('data: {"usage":\n');
+  await assert.rejects(replay(t, end, pending, lost), /terminated/);
   await assert.rejects(replay(t, end, new TypeError('decode failed')), /decode failed/);
 });
 
@@ -94,4 +96,31 @@ test('OpenAI checks the selected choice for errors while awaiting optional usage
   await assert.rejects(replay(t, failed, '[DONE]'), { code: 'STREAM_ERROR' });
   const ok = { choices: [{ ...end.choices[0], error: null }, { index: 1, error }] };
   assert.deepEqual(await replay(t, ok, { choices: [], usage }, '[DONE]'), [mapped, finish]);
+});
+
+test('OpenAI joins data lines for a single usage event across reads', async (t) => {
+  const start = new TextEncoder().encode('data: {"choices":[],\r\n: ping\r\ndata: "usage":\r');
+  const rest = new TextEncoder().encode(`\ndata: ${JSON.stringify(usage)}}\r\n\r\n`);
+  assert.deepEqual(await replay(t, end, start, rest, '[DONE]'), [mapped, finish]);
+});
+
+test('OpenAI rejects a multiline error instead of completing a partial tool call', async (t) => {
+  const tool = { index: 0, id: 'call', function: { name: 'demo', arguments: '{"x":' } };
+  const partial = { choices: [{ index: 0, delta: { tool_calls: [tool] } }] };
+  const error = new TextEncoder().encode('data: {"error":\ndata: {"code":"failed"}}\n\n');
+  await assert.rejects(replay(t, partial, error, '[DONE]'), { code: 'STREAM_ERROR' });
+});
+
+test('OpenAI recovers after invalid data even if the next event lacks a separator', async (t) => {
+  const encode = (s: string) => new TextEncoder().encode(s);
+  const error = 'data: {"error":{"code":"failed"}}\n\n';
+  await assert.rejects(replay(t, encode('data: !\n\n' + error), '[DONE]'), { code: 'STREAM_ERROR' });
+  await assert.rejects(replay(t, encode('data: {\n' + error), '[DONE]'), { code: 'STREAM_ERROR' });
+  const next = encode(`data: {\ndata: ${JSON.stringify({ choices: [], usage })}\n\n`);
+  assert.deepEqual(await replay(t, end, next, '[DONE]'), [mapped, finish]);
+});
+
+test('OpenAI bounds an unterminated multiline event', async (t) => {
+  const oversized = new TextEncoder().encode('data: {\ndata: ' + 'x'.repeat(1_048_576) + '\n');
+  await assert.rejects(replay(t, end, oversized, '[DONE]'), { code: 'STREAM_ERROR' });
 });
