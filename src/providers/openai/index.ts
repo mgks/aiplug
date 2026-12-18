@@ -61,6 +61,7 @@ interface OpenAIChatResponse {
 
 interface OpenAIStreamChoice {
   index: number;
+  error?: unknown;
   delta: {
     role?: 'assistant';
     content?: string | null;
@@ -100,6 +101,7 @@ interface OpenAIStreamUsage {
 }
 
 interface OpenAIStreamChunk {
+  error?: unknown;
   id?: string;
   model: string;
   choices: OpenAIStreamChoice[];
@@ -318,10 +320,14 @@ export class OpenAITransport extends Transport {
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
+    let pendingData = '';
     const toolAccumulators = new Map<number, { id: string; name: string; args: string }>();
     let reasoningAcc = '';
     let lastCacheRead = 0;
     let lastCacheWrite = 0;
+    // A choice can finish before the final, empty-choices usage frame.
+    // AIPlug.stream stops consuming events as soon as we emit finish.
+    let finishReason: string | undefined;
 
     try {
       while (true) {
@@ -332,16 +338,31 @@ export class OpenAITransport extends Transport {
             message: 'Stream aborted by caller',
           });
         }
-        const { done, value } = await reader.read();
+        let read: ReadableStreamReadResult<Uint8Array>;
+        try {
+          read = await reader.read();
+        } catch (error) {
+          // Node fetch may lose the socket while waiting for optional usage.
+          // Preserve a complete choice, never an interrupted frame or caller abort.
+          const cause = error instanceof TypeError ? error.cause : undefined;
+          if (
+            finishReason && !signal?.aborted && !buffer.trim() && !pendingData &&
+            cause instanceof Error && 'code' in cause && cause.code === 'UND_ERR_SOCKET'
+          ) break;
+          throw error;
+        }
+        const { done, value } = read;
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         let sepIdx = buffer.indexOf('\n');
         while (sepIdx !== -1) {
           const rawLine = buffer.slice(0, sepIdx);
           buffer = buffer.slice(sepIdx + 1);
+          sepIdx = buffer.indexOf('\n');
           const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-          if (line.startsWith('data:')) {
-            const payload = line.slice(5).trim();
+          if (line.startsWith('data:') || (line === '' && pendingData)) {
+            const payload = line === '' ? pendingData : line.slice(5).trim();
+            if (line === '') pendingData = '';
             if (payload === '[DONE]') {
               for (const tc of toolAccumulators.values()) {
                 if (tc.id && tc.name) {
@@ -357,16 +378,40 @@ export class OpenAITransport extends Transport {
                 }
               }
               toolAccumulators.clear();
-              yield { type: 'finish', reason: 'stop' };
+              yield { type: 'finish', reason: finishReason ?? 'stop' };
               return;
             }
-            let parsed: OpenAIStreamChunk;
+            let parsed: OpenAIStreamChunk | undefined;
             try {
               parsed = JSON.parse(payload) as OpenAIStreamChunk;
             } catch {
+              // A JSON object can span several data fields in the same SSE event.
+            }
+            // Some servers omit blank separators. A fresh chunk or top-level
+            // error must still be processed after a malformed line.
+            if (pendingData && parsed && (Array.isArray(parsed.choices) || (parsed.error && !('index' in parsed)))) {
+              pendingData = '';
+            }
+            if (line && (pendingData || (!parsed && payload.startsWith('{')))) {
+              pendingData += payload + '\n';
+              if (pendingData.length > 1_048_576) {
+                throw makeError({
+                  code: 'STREAM_ERROR',
+                  transport: this.capabilities().name,
+                  message: 'OpenAI multiline stream event is too large',
+                });
+              }
               continue;
             }
-            const choice = parsed.choices[0];
+            if (!parsed) continue;
+            if (parsed.error || parsed.choices?.[0]?.error) {
+              throw makeError({
+                code: 'STREAM_ERROR',
+                transport: this.capabilities().name,
+                message: 'OpenAI stream returned an error frame',
+              });
+            }
+            const choice = finishReason ? undefined : parsed.choices[0];
             if (choice) {
               const delta = choice.delta;
               if (delta.content) yield { type: 'text-delta', delta: delta.content };
@@ -405,9 +450,7 @@ export class OpenAITransport extends Transport {
                   }
                 }
                 toolAccumulators.clear();
-                const reason = choice.finish_reason === 'tool_calls' ? 'tool_calls' : choice.finish_reason;
-                yield { type: 'finish', reason };
-                return;
+                finishReason = choice.finish_reason;
               }
             }
             if (parsed.usage) {
@@ -425,10 +468,17 @@ export class OpenAITransport extends Transport {
                 }
                 yield { type: 'usage', usage: u };
               }
+              if (finishReason) {
+                yield { type: 'finish', reason: finishReason };
+                return;
+              }
             }
           }
-          sepIdx = buffer.indexOf('\n');
         }
+      }
+      if (finishReason) {
+        yield { type: 'finish', reason: finishReason };
+        return;
       }
       // Stream ended without [DONE] or finish_reason (network drop, abrupt
       // close). Flush any accumulated tool calls so the consumer still sees
