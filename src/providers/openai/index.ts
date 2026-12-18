@@ -61,6 +61,7 @@ interface OpenAIChatResponse {
 
 interface OpenAIStreamChoice {
   index: number;
+  error?: unknown;
   delta: {
     role?: 'assistant';
     content?: string | null;
@@ -383,7 +384,7 @@ export class OpenAITransport extends Transport {
             } catch {
               continue;
             }
-            if (parsed.error) {
+            if (parsed.error || parsed.choices?.[0]?.error) {
               throw makeError({
                 code: 'STREAM_ERROR',
                 transport: this.capabilities().name,

@@ -7,7 +7,7 @@ const mapped = { type: 'usage', usage: { promptTokens: 7, completionTokens: 3, t
 const end = { choices: [{ index: 0, delta: {}, finish_reason: 'length' }] };
 const finish = { type: 'finish', reason: 'length' };
 
-async function replay(t: TestContext, ...frames: unknown[]): Promise<StreamChunk[]> {
+function openStream(t: TestContext, ...frames: unknown[]) {
   const failure = frames.at(-1) instanceof Error ? frames.pop() : undefined;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     assert.equal(url, 'https://api.openai.com/v1/chat/completions');
@@ -32,8 +32,12 @@ async function replay(t: TestContext, ...frames: unknown[]): Promise<StreamChunk
     }), { headers: { 'content-type': 'text/event-stream' } });
   });
   const client = new AIPlug({ transport: 'openai', model: 'fixture', apiKey: 'test-only' });
+  return client.stream({ model: 'fixture', messages: [{ role: 'user', content: 'hi' }] });
+}
+
+async function replay(t: TestContext, ...frames: unknown[]): Promise<StreamChunk[]> {
   const events: StreamChunk[] = [];
-  for await (const event of client.stream({ model: 'fixture', messages: [{ role: 'user', content: 'hi' }] })) {
+  for await (const event of openStream(t, ...frames)) {
     events.push(event);
   }
   return events;
@@ -69,4 +73,25 @@ test('OpenAI surfaces explicit stream errors even after a choice finishes', asyn
   const failed = { error: { type: 'upstream_error', code: 'upstream_disconnect' } };
   await assert.rejects(replay(t, failed, '[DONE]'), { code: 'STREAM_ERROR' });
   await assert.rejects(replay(t, end, failed, '[DONE]'), { code: 'STREAM_ERROR' });
+});
+
+test('OpenAI rejects a choice error before finalizing an incomplete tool call', async (t) => {
+  const error = { code: 503, message: 'provider unavailable' };
+  const tool = { index: 0, id: 'call', function: { name: 'demo', arguments: '{"x":' } };
+  const partial = { choices: [{ index: 0, delta: { tool_calls: [tool] } }] };
+  const failed = { choices: [{ index: 0, delta: {}, finish_reason: 'error', error }] };
+  const events: StreamChunk[] = [];
+  await assert.rejects(async () => {
+    for await (const event of openStream(t, partial, failed, '[DONE]')) events.push(event);
+  }, { code: 'STREAM_ERROR' });
+  assert.deepEqual(events.map((event) => event.type), ['tool-call-delta']);
+});
+
+test('OpenAI checks the selected choice for errors while awaiting optional usage', async (t) => {
+  const error = { code: 503, message: 'provider unavailable' };
+  const failed = { choices: [{ index: 0, finish_reason: 'error', error }] };
+  await assert.rejects(replay(t, end, failed, '[DONE]'), { code: 'STREAM_ERROR' });
+  await assert.rejects(replay(t, failed, '[DONE]'), { code: 'STREAM_ERROR' });
+  const ok = { choices: [{ ...end.choices[0], error: null }, { index: 1, error }] };
+  assert.deepEqual(await replay(t, ok, { choices: [], usage }, '[DONE]'), [mapped, finish]);
 });
